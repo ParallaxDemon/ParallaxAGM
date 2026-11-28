@@ -441,14 +441,12 @@ class ParallaxAiReChatBackend(
         if (raw.isBlank()) return emptyList()
         if (raw.contains("/chat/completions")) return listOf(raw)
         val base = raw.removeSuffix("/")
+        val noV1 = if (base.endsWith("/v1")) base.removeSuffix("/v1") else base
         val candidates = linkedSetOf<String>()
-        if (base.endsWith("/v1")) {
-            candidates += "$base/chat/completions"
-            candidates += "${base.removeSuffix("/v1")}/chat/completions"
-        } else {
-            candidates += "$base/v1/chat/completions"
-            candidates += "$base/chat/completions"
-        }
+        candidates += "$noV1/v1/chat/completions"
+        candidates += "$noV1/chat/completions"
+        candidates += "$noV1/api/v1/chat/completions"
+        candidates += "$noV1/api/chat/completions"
         return candidates.toList()
     }
 
@@ -481,7 +479,7 @@ class ParallaxAiReChatBackend(
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val err = resp.body?.string()?.take(1000) ?: "HTTP ${resp.code}"
-                        val ex = RuntimeException("llama-server HTTP ${resp.code}: $err")
+                        val ex = RuntimeException("ParallaxAGM endpoint HTTP ${resp.code} ($url): $err")
                         if (idx < urls.lastIndex && (resp.code == 404 || resp.code == 502 || resp.code == 405)) {
                             lastErr = ex
                             return@use
@@ -499,7 +497,10 @@ class ParallaxAiReChatBackend(
                 throw e
             }
         }
-        throw lastErr ?: RuntimeException("Unable to reach model endpoint")
+        throw RuntimeException(
+            (lastErr?.message ?: "Unable to reach model endpoint") +
+                "\nTried: " + urls.joinToString(", ")
+        )
     }
 
     private suspend fun readCompletionStream(resp: okhttp3.Response, convId: String, assistantId: String): CompletionResult {

@@ -24,6 +24,31 @@ class ParallaxAiRePreferences(context: Context) {
     private val _systemPrompt = MutableStateFlow(prefs.getString(KEY_SYSTEM, DEFAULT_SYSTEM) ?: DEFAULT_SYSTEM)
     val systemPrompt: StateFlow<String> = _systemPrompt.asStateFlow()
 
+    private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            KEY_BASE -> {
+                val v = prefs.getString(KEY_BASE, DEFAULT_BASE) ?: DEFAULT_BASE
+                if (_baseUrl.value != v) _baseUrl.value = v
+            }
+            KEY_KEY -> {
+                val v = prefs.getString(KEY_KEY, DEFAULT_KEY) ?: DEFAULT_KEY
+                if (_apiKey.value != v) _apiKey.value = v
+            }
+            KEY_MODEL -> {
+                val v = prefs.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+                if (_model.value != v) _model.value = v
+            }
+            KEY_SYSTEM -> {
+                val v = prefs.getString(KEY_SYSTEM, DEFAULT_SYSTEM) ?: DEFAULT_SYSTEM
+                if (_systemPrompt.value != v) _systemPrompt.value = v
+            }
+        }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
     fun setConnection(base: String, key: String, model: String) {
         val cleanBase = base.trim().trimEnd('/').ifEmpty { DEFAULT_BASE }
         val cleanKey = key.trim()

@@ -63,12 +63,13 @@ class ParallaxAiReChatBackend(
 
     val isCurrentChatActivelyRunning: StateFlow<Boolean> = _isStreaming.asStateFlow()
 
-    private val _availableModels = MutableStateFlow(listOf(ai.antigem.domain.model.AiModel(id = ParallaxAiRePreferences.DEFAULT_MODEL, displayName = "Huihui Qwen3.5 4B Abliterated (llama-server)")))
+    private val _availableModels = MutableStateFlow(listOf(ai.antigem.domain.model.AiModel(id = prefs.model.value.trim().ifEmpty { ParallaxAiRePreferences.DEFAULT_MODEL }, displayName = prefs.model.value.trim().ifEmpty { ParallaxAiRePreferences.DEFAULT_MODEL })))
     val availableModels: StateFlow<List<ai.antigem.domain.model.AiModel>> = _availableModels.asStateFlow()
     val enabledModels: StateFlow<List<ai.antigem.domain.model.AiModel>> = _availableModels.asStateFlow()
-    private val _selectedModelId = MutableStateFlow(ParallaxAiRePreferences.DEFAULT_MODEL)
+    private val _selectedModelId = MutableStateFlow(prefs.model.value.trim().ifEmpty { ParallaxAiRePreferences.DEFAULT_MODEL })
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
-    val isRefreshingModels: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+    private val _isRefreshingModels = MutableStateFlow(false)
+    val isRefreshingModels: StateFlow<Boolean> = _isRefreshingModels.asStateFlow()
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -102,6 +103,15 @@ class ParallaxAiReChatBackend(
             _conversationError.collect { err ->
                 if (store.currentConversation.value?.agent == AgentKind.PARALLAX_AI_RE) {
                     store.conversationError.value = err
+                }
+            }
+        }
+        scope.launch {
+            prefs.model.collect { model ->
+                val m = model.trim().ifEmpty { ParallaxAiRePreferences.DEFAULT_MODEL }
+                _selectedModelId.value = m
+                if (_availableModels.value.none { it.id == m }) {
+                    _availableModels.value = listOf(ai.antigem.domain.model.AiModel(id = m, displayName = m)) + _availableModels.value
                 }
             }
         }
@@ -197,6 +207,61 @@ class ParallaxAiReChatBackend(
             store.currentConversation.value = updated
             _conversations.value = _conversations.value.map { if (it.id == conv.id) updated else it }
             persistChats()
+        }
+    }
+
+    private fun modelUrls(): List<String> {
+        val raw = prefs.baseUrl.value.trim().trimEnd('/')
+        if (raw.isBlank()) return emptyList()
+        val base = raw.removeSuffix("/")
+        val noV1 = if (base.endsWith("/v1")) base.removeSuffix("/v1") else base
+        return listOf("$noV1/v1/models", "$noV1/models", "$noV1/api/v1/models")
+    }
+
+    suspend fun refreshModels(): Result<List<ai.antigem.domain.model.AiModel>> = withContext(Dispatchers.IO) {
+        _isRefreshingModels.value = true
+        try {
+            val urls = modelUrls()
+            if (urls.isEmpty()) return@withContext Result.failure(RuntimeException("Base URL is empty"))
+            var lastErr: Exception? = null
+            for (url in urls) {
+                try {
+                    val reqBuilder = Request.Builder().url(url).header("Accept", "application/json")
+                    val key = prefs.apiKey.value.trim()
+                    if (key.isNotBlank()) reqBuilder.header("Authorization", "Bearer $key")
+                    http.newCall(reqBuilder.get().build()).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            lastErr = RuntimeException("HTTP ${resp.code}: ${body.take(300)}")
+                            if (resp.code == 404 || resp.code == 405 || resp.code == 502) return@use
+                            return@withContext Result.failure(lastErr!!)
+                        }
+                        val root = runCatching { JSONObject(body) }.getOrNull()
+                        val arr = root?.optJSONArray("data") ?: JSONArray()
+                        val models = buildList {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val id = o.optString("id").trim()
+                                if (id.isNotBlank()) add(ai.antigem.domain.model.AiModel(id = id, displayName = id))
+                            }
+                        }
+                        if (models.isNotEmpty()) {
+                            _availableModels.value = models
+                            if (models.none { it.id == _selectedModelId.value }) {
+                                selectModel(models.first().id)
+                            }
+                            _isConnected.value = true
+                            return@withContext Result.success(models)
+                        }
+                        lastErr = RuntimeException("No models found at $url")
+                    }
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            Result.failure(lastErr ?: RuntimeException("Could not fetch models"))
+        } finally {
+            _isRefreshingModels.value = false
         }
     }
 

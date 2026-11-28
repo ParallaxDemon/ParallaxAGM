@@ -436,9 +436,25 @@ class ParallaxAiReChatBackend(
     }
     private data class CompletionResult(val content: String, val toolCalls: List<ToolCallReq>)
 
+    private fun completionUrls(): List<String> {
+        val raw = prefs.baseUrl.value.trim().trimEnd('/')
+        if (raw.isBlank()) return emptyList()
+        if (raw.contains("/chat/completions")) return listOf(raw)
+        val base = raw.removeSuffix("/")
+        val candidates = linkedSetOf<String>()
+        if (base.endsWith("/v1")) {
+            candidates += "$base/chat/completions"
+            candidates += "${base.removeSuffix("/v1")}/chat/completions"
+        } else {
+            candidates += "$base/v1/chat/completions"
+            candidates += "$base/chat/completions"
+        }
+        return candidates.toList()
+    }
+
     private suspend fun streamCompletion(convId: String, assistantId: String): CompletionResult {
-        val base = prefs.baseUrl.value.trim().trimEnd('/')
-        val url = if (base.endsWith("/v1")) "$base/chat/completions" else "$base/v1/chat/completions"
+        val urls = completionUrls()
+        if (urls.isEmpty()) throw RuntimeException("Base URL is empty. Set it in Settings > ParallaxAGM.")
         val model = prefs.model.value.trim().ifEmpty { ParallaxAiRePreferences.DEFAULT_MODEL }
         val body = JSONObject().apply {
             put("model", model)
@@ -452,18 +468,41 @@ class ParallaxAiReChatBackend(
             // Disable thinking for fast, direct responses in the app agent.
             put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
         }
-        val reqBuilder = Request.Builder().url(url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-        val key = prefs.apiKey.value.trim()
-        if (key.isNotBlank()) reqBuilder.header("Authorization", "Bearer $key")
-        val req = reqBuilder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
-
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                val err = resp.body?.string()?.take(1000) ?: "HTTP ${resp.code}"
-                throw RuntimeException("llama-server HTTP ${resp.code}: $err")
+        val bodyStr = body.toString()
+        var lastErr: RuntimeException? = null
+        for ((idx, url) in urls.withIndex()) {
+            val reqBuilder = Request.Builder().url(url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+            val key = prefs.apiKey.value.trim()
+            if (key.isNotBlank()) reqBuilder.header("Authorization", "Bearer $key")
+            val req = reqBuilder.post(bodyStr.toRequestBody("application/json".toMediaType())).build()
+            try {
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val err = resp.body?.string()?.take(1000) ?: "HTTP ${resp.code}"
+                        val ex = RuntimeException("llama-server HTTP ${resp.code}: $err")
+                        if (idx < urls.lastIndex && (resp.code == 404 || resp.code == 502 || resp.code == 405)) {
+                            lastErr = ex
+                            return@use
+                        }
+                        throw ex
+                    }
+                    return readCompletionStream(resp, convId, assistantId)
+                }
+            } catch (e: RuntimeException) {
+                if (idx < urls.lastIndex && lastErr === e) continue
+                if (idx < urls.lastIndex && (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 502") == true || e.message?.contains("HTTP 405") == true)) {
+                    lastErr = e
+                    continue
+                }
+                throw e
             }
+        }
+        throw lastErr ?: RuntimeException("Unable to reach model endpoint")
+    }
+
+    private suspend fun readCompletionStream(resp: okhttp3.Response, convId: String, assistantId: String): CompletionResult {
             _isConnected.value = true
             val source = resp.body?.source() ?: throw RuntimeException("Empty response body")
             val content = StringBuilder()
@@ -520,7 +559,6 @@ class ParallaxAiReChatBackend(
                 _messages.value.find { it.id == assistantId }?.content.orEmpty()
             }
             return CompletionResult(finalContent, tcs)
-        }
     }
 
     private fun buildMessagesJson(convId: String, currentAssistantId: String): JSONArray {

@@ -197,7 +197,7 @@ fun parallaxStatusEntry(): AgentStatusEntry = AgentStatusEntry(
     "Full phone access: runs commands and edits files on your device", isReady = true
 )
 
-/** Parallax AI RE: OpenCode runtime pointed at a local/remote OpenAI-compatible model with full tool access. */
+/** ParallaxAGM: OpenAI-compatible agent endpoint with full phone/tool access. */
 fun parallaxAiReStatusEntry(
     state: ai.antigem.data.agent.opencode.OpenCodeState,
     status: ai.antigem.data.agent.opencode.OpenCodeStatus?,
@@ -210,7 +210,7 @@ fun parallaxAiReStatusEntry(
     return base.copy(
         agent = AgentKind.PARALLAX_AI_RE,
         detail = when (state) {
-            OpenCodeState.READY -> listOfNotNull(status?.version?.let { "OpenCode $it" }, "llama-server model @ 10.166.8.221:8080", "full phone/tools access").joinToString(" · ")
+            OpenCodeState.READY -> listOfNotNull(status?.version?.let { "OpenCode $it" }, "configured model endpoint", "full phone/tools access").joinToString(" · ")
             else -> base.detail
         }
     )

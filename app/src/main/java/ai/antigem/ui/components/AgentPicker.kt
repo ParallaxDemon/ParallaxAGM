@@ -49,7 +49,7 @@ fun AgentKind.label(): String = when (this) {
     AgentKind.CLAUDE -> "Claude Code"
     AgentKind.OPENCODE -> "OpenCode"
     AgentKind.CODEX -> "Codex"
-    AgentKind.PARALLAX_AI_RE -> "Parallax AI RE"
+    AgentKind.PARALLAX_AI_RE -> "ParallaxAGM"
 }
 
 fun AgentKind.accent(): Color = when (this) {

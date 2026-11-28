@@ -841,7 +841,7 @@ fun ChatHistoryDrawer(
                                 ai.antigem.domain.model.AgentKind.CLAUDE -> "Claude"
                                 ai.antigem.domain.model.AgentKind.OPENCODE -> "OpenCode"
                                 ai.antigem.domain.model.AgentKind.CODEX -> "Codex"
-                                ai.antigem.domain.model.AgentKind.PARALLAX_AI_RE -> "Parallax AI RE"
+                                ai.antigem.domain.model.AgentKind.PARALLAX_AI_RE -> "ParallaxAGM"
                             }
                             add(agent to label)
                         }

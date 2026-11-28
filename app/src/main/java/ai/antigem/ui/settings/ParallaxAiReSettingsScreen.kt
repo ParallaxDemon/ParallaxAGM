@@ -54,7 +54,7 @@ fun ParallaxAiReSettingsScreen(
         Modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Parallax AI RE", style = MaterialTheme.typography.titleLarge, color = OpenCodeAccent)
+        Text("ParallaxAGM", style = MaterialTheme.typography.titleLarge, color = OpenCodeAccent)
         Text(
             "Connect to an OpenAI-compatible server (for example llama-server on your LAN). " +
                 "Enter the base URL manually, including /v1 if your server expects it.",

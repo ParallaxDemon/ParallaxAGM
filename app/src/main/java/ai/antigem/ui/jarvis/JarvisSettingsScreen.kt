@@ -153,7 +153,7 @@ fun JarvisSettingsSectionPage(page: JarvisSettingsPage, cardBg: Color, cardBorde
         AgentKind.AGY -> "Antigravity"
         AgentKind.PARALLAXAI -> "Antigravity"
         AgentKind.OPENCODE -> "OpenCode"
-        AgentKind.PARALLAX_AI_RE -> "Parallax AI RE"
+        AgentKind.PARALLAX_AI_RE -> "ParallaxAGM"
         AgentKind.CODEX -> "Codex"
         null -> "the agent"
     }

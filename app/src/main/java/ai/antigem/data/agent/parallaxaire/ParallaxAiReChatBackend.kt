@@ -119,7 +119,7 @@ class ParallaxAiReChatBackend(
     override fun startNewChat() {
         val conv = Conversation(
             id = UUID.randomUUID().toString(),
-            title = "Parallax AI RE Chat",
+            title = "ParallaxAGM Chat",
             agent = AgentKind.PARALLAX_AI_RE,
             modelId = prefs.model.value,
             createdAt = System.currentTimeMillis(),
@@ -303,7 +303,7 @@ class ParallaxAiReChatBackend(
     }
 
     private fun titleFrom(text: String, existing: String): String? {
-        if (existing != "Parallax AI RE Chat" && existing.isNotBlank()) return null
+        if (existing != "ParallaxAGM Chat" && existing.isNotBlank()) return null
         val t = text.replace('\n', ' ').trim().take(48)
         return if (t.isBlank()) null else t
     }
@@ -796,7 +796,7 @@ class ParallaxAiReChatBackend(
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 Conversation(
                     id = o.optString("id").ifBlank { return@mapNotNull null },
-                    title = o.optString("title", "Parallax AI RE Chat"),
+                    title = o.optString("title", "ParallaxAGM Chat"),
                     agent = AgentKind.PARALLAX_AI_RE,
                     modelId = o.optString("modelId", ParallaxAiRePreferences.DEFAULT_MODEL),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),

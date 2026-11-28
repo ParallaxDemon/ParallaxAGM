@@ -76,14 +76,9 @@ private val AGENT_OPTIONS = listOf(
         "OpenAI's Codex CLI on this device: sign in with your ChatGPT account (or an API key)."
     ),
     AgentOption(
-        AgentKind.PARALLAXAI,
-        "ParallaxAI",
-        "Your all-in-one agent with full phone access. Runs commands, creates and reads files, changes settings and does the work right on your device."
-    ),
-    AgentOption(
         AgentKind.PARALLAX_AI_RE,
-        "Parallax AI RE",
-        "Reverse-engineering focused agent with full phone/tool access, powered by OpenCode and your local Huihui-Qwen3.5-4B model on the LAN (llama-server)."
+        "ParallaxAGM",
+        "Full-access agent with phone tools and RE capabilities, connected to your OpenAI-compatible model server. Set the server URL manually in Settings."
     )
 )
 

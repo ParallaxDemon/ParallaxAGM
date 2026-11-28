@@ -113,7 +113,7 @@ enum class SettingsSection(val title: String, val subtitle: String) {
     /** ParallaxAI: panel URL, API key and conversation context for the server-backed agent. */
     PARALLAXAI("ParallaxAI", "Panel URL, API key, job timeout and conversation context"),
     /** Parallax AI RE: base URL, API key and model for the OpenAI-compatible RE agent. */
-    PARALLAX_AI_RE("Parallax AI RE", "Base URL, API key and model for the RE agent"),
+    PARALLAX_AI_RE("ParallaxAGM", "Base URL, API key and model for the RE agent"),
     /** One Codex page (which one: the dialog's codexPage). */
     CODEX_PAGE("Codex", "Account, usage limits, permissions, MCP, server & install"),
     AGENTS("Agents", "Run Antigravity, Claude Code, OpenCode, Codex or several"),
@@ -897,7 +897,7 @@ private fun MainSettingsMenu(
                                 ai.antigem.domain.model.AgentKind.CLAUDE -> "Claude"
                                 ai.antigem.domain.model.AgentKind.OPENCODE -> "OpenCode"
                                 ai.antigem.domain.model.AgentKind.CODEX -> "Codex"
-                                ai.antigem.domain.model.AgentKind.PARALLAX_AI_RE -> "RE"
+                                ai.antigem.domain.model.AgentKind.PARALLAX_AI_RE -> "ParallaxAGM"
                             }
                         }
                     claudeOn -> "Claude Code"
@@ -912,10 +912,8 @@ private fun MainSettingsMenu(
                     if (openCodeState == ai.antigem.data.agent.opencode.OpenCodeState.READY) QuotaGreen else c.warning) else null,
                 if (codex != null && codexOn) row(SettingsSection.CODEX, Icons.Outlined.Terminal, ai.antigem.ui.components.CodexAccent, codexState?.label,
                     if (codexState == ai.antigem.data.agent.codex.CodexState.READY) QuotaGreen else c.warning) else null,
-                if (ai.antigem.domain.model.AgentKind.PARALLAXAI in enabledAgents)
-                    row(SettingsSection.PARALLAXAI, Icons.Outlined.Cloud, ai.antigem.ui.components.ParallaxAccent, "Server API") else null,
                 if (ai.antigem.domain.model.AgentKind.PARALLAX_AI_RE in enabledAgents)
-                    row(SettingsSection.PARALLAX_AI_RE, Icons.Outlined.Build, ai.antigem.ui.components.OpenCodeAccent, "LAN endpoint") else null,
+                    row(SettingsSection.PARALLAX_AI_RE, Icons.Outlined.Build, ai.antigem.ui.components.OpenCodeAccent, "Endpoint settings") else null,
                 row(SettingsSection.JARVIS, Icons.Outlined.RecordVoiceOver, c.accentTeal, if (jarvisOn) "On" else "Off",
                     if (jarvisOn) QuotaGreen else null)
             ),

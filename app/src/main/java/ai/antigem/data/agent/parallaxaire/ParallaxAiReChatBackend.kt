@@ -33,10 +33,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Direct Parallax AI RE backend.
+ * Direct ParallaxAGM RE backend.
  *
- * Talks to an OpenAI-compatible llama-server (default: http://10.166.8.221:8080/v1) without OpenCode.
- * Supports streaming chat completions and a local tool-calling loop for phone actions.
+ * Auto-detects the model server: Ollama-style /api/chat proxy (default, model qwen-defiant-q4)
+ * or an OpenAI-compatible /v1/chat/completions server. Both support streaming and phone tools.
  */
 class ParallaxAiReChatBackend(
     private val application: Application,
@@ -78,6 +78,7 @@ class ParallaxAiReChatBackend(
 
     private var activeJob: Job? = null
     private val cancelled = AtomicBoolean(false)
+    private var endpointInfo: ParallaxAiReEndpoint.Info? = null
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -210,56 +211,33 @@ class ParallaxAiReChatBackend(
         }
     }
 
-    private fun modelUrls(): List<String> {
-        val raw = prefs.baseUrl.value.trim().trimEnd('/')
-        if (raw.isBlank()) return emptyList()
-        val base = raw.removeSuffix("/")
-        val noV1 = if (base.endsWith("/v1")) base.removeSuffix("/v1") else base
-        return listOf("$noV1/v1/models", "$noV1/models", "$noV1/api/v1/models")
+    private suspend fun discoverEndpoint(force: Boolean = false): Result<ParallaxAiReEndpoint.Info> {
+        val cached = endpointInfo
+        if (!force && cached != null && cached.base == prefs.baseUrl.value.trim().trimEnd('/')) {
+            return Result.success(cached)
+        }
+        val result = ParallaxAiReEndpoint.discover(prefs.baseUrl.value, prefs.apiKey.value, http)
+        result.onSuccess { info ->
+            endpointInfo = info
+            if (info.models.isNotEmpty()) {
+                _availableModels.value = info.models
+                if (info.models.none { it.id == prefs.model.value.trim() }) {
+                    prefs.setConnection(prefs.baseUrl.value, prefs.apiKey.value, info.models.first().id)
+                }
+            }
+            _isConnected.value = true
+        }
+        return result
     }
 
     suspend fun refreshModels(): Result<List<ai.antigem.domain.model.AiModel>> = withContext(Dispatchers.IO) {
         _isRefreshingModels.value = true
         try {
-            val urls = modelUrls()
-            if (urls.isEmpty()) return@withContext Result.failure(RuntimeException("Base URL is empty"))
-            var lastErr: Exception? = null
-            for (url in urls) {
-                try {
-                    val reqBuilder = Request.Builder().url(url).header("Accept", "application/json")
-                    val key = prefs.apiKey.value.trim()
-                    if (key.isNotBlank()) reqBuilder.header("Authorization", "Bearer $key")
-                    http.newCall(reqBuilder.get().build()).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        if (!resp.isSuccessful) {
-                            lastErr = RuntimeException("HTTP ${resp.code}: ${body.take(300)}")
-                            if (resp.code == 404 || resp.code == 405 || resp.code == 502) return@use
-                            return@withContext Result.failure(lastErr!!)
-                        }
-                        val root = runCatching { JSONObject(body) }.getOrNull()
-                        val arr = root?.optJSONArray("data") ?: JSONArray()
-                        val models = buildList {
-                            for (i in 0 until arr.length()) {
-                                val o = arr.optJSONObject(i) ?: continue
-                                val id = o.optString("id").trim()
-                                if (id.isNotBlank()) add(ai.antigem.domain.model.AiModel(id = id, displayName = id))
-                            }
-                        }
-                        if (models.isNotEmpty()) {
-                            _availableModels.value = models
-                            if (models.none { it.id == _selectedModelId.value }) {
-                                selectModel(models.first().id)
-                            }
-                            _isConnected.value = true
-                            return@withContext Result.success(models)
-                        }
-                        lastErr = RuntimeException("No models found at $url")
-                    }
-                } catch (e: Exception) {
-                    lastErr = e
-                }
-            }
-            Result.failure(lastErr ?: RuntimeException("Could not fetch models"))
+            val result = discoverEndpoint(force = true)
+            result.fold(
+                onSuccess = { Result.success(it.models) },
+                onFailure = { Result.failure(it) }
+            )
         } finally {
             _isRefreshingModels.value = false
         }
@@ -283,6 +261,7 @@ class ParallaxAiReChatBackend(
     }
 
     override fun retryConnections() {
+        endpointInfo = null
         _lastError.value = null
         _conversationError.value = null
     }
@@ -501,40 +480,66 @@ class ParallaxAiReChatBackend(
     }
     private data class CompletionResult(val content: String, val toolCalls: List<ToolCallReq>)
 
-    private fun completionUrls(): List<String> {
-        val raw = prefs.baseUrl.value.trim().trimEnd('/')
-        if (raw.isBlank()) return emptyList()
-        if (raw.contains("/chat/completions")) return listOf(raw)
-        val base = raw.removeSuffix("/")
-        val noV1 = if (base.endsWith("/v1")) base.removeSuffix("/v1") else base
-        val candidates = linkedSetOf<String>()
-        candidates += "$noV1/v1/chat/completions"
-        candidates += "$noV1/chat/completions"
-        candidates += "$noV1/api/v1/chat/completions"
-        candidates += "$noV1/api/chat/completions"
-        return candidates.toList()
+    private suspend fun endpointAttempts(): List<ParallaxAiReEndpoint.Info> {
+        val base = prefs.baseUrl.value.trim().trimEnd('/')
+        val discovered = discoverEndpoint().getOrNull()
+        val primary = discovered ?: ParallaxAiReEndpoint.Info(
+            ParallaxAiReEndpoint.Kind.OPENAI,
+            base,
+            ParallaxAiReEndpoint.openAiChatUrls(base).firstOrNull() ?: "$base/chat/completions",
+            emptyList(),
+            "OpenAI fallback"
+        )
+        val alternate = when (primary.kind) {
+            ParallaxAiReEndpoint.Kind.OLLAMA -> ParallaxAiReEndpoint.Info(
+                ParallaxAiReEndpoint.Kind.OPENAI, base,
+                ParallaxAiReEndpoint.openAiChatUrls(base).first(), emptyList(), "OpenAI fallback"
+            )
+            ParallaxAiReEndpoint.Kind.OPENAI -> ParallaxAiReEndpoint.Info(
+                ParallaxAiReEndpoint.Kind.OLLAMA, base, "$base/api/chat", emptyList(), "Ollama fallback"
+            )
+        }
+        return listOf(primary, alternate)
+    }
+
+    private fun requestBody(
+        kind: ParallaxAiReEndpoint.Kind,
+        convId: String,
+        assistantId: String,
+        model: String
+    ): JSONObject {
+        val messages = buildMessagesJson(convId, assistantId, kind)
+        return when (kind) {
+            ParallaxAiReEndpoint.Kind.OLLAMA -> JSONObject()
+                .put("model", model)
+                .put("messages", messages)
+                .put("stream", true)
+                // thinking on this LAN model is very slow and can hide the final answer
+                .put("think", false)
+                .put("tools", toolsJson())
+                .put("options", JSONObject()
+                    .put("temperature", 0.2)
+                    .put("num_predict", 2048)
+                    .put("num_ctx", 8192))
+            ParallaxAiReEndpoint.Kind.OPENAI -> JSONObject()
+                .put("model", model)
+                .put("stream", true)
+                .put("temperature", 0.2)
+                .put("max_tokens", 2048)
+                .put("messages", messages)
+                .put("tools", toolsJson())
+                .put("tool_choice", "auto")
+                .put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+        }
     }
 
     private suspend fun streamCompletion(convId: String, assistantId: String): CompletionResult {
-        val urls = completionUrls()
-        if (urls.isEmpty()) throw RuntimeException("Base URL is empty. Set it in Settings > ParallaxAGM.")
+        val attempts = endpointAttempts()
         val model = prefs.model.value.trim().ifEmpty { ParallaxAiRePreferences.DEFAULT_MODEL }
-        val body = JSONObject().apply {
-            put("model", model)
-            put("stream", true)
-            put("temperature", 0.2)
-            put("max_tokens", 2048)
-            put("messages", buildMessagesJson(convId, assistantId))
-            put("tools", toolsJson())
-            put("tool_choice", "auto")
-            // Qwen3.5 thinking mode can burn tokens into reasoning_content and return empty content.
-            // Disable thinking for fast, direct responses in the app agent.
-            put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
-        }
-        val bodyStr = body.toString()
         var lastErr: RuntimeException? = null
-        for ((idx, url) in urls.withIndex()) {
-            val reqBuilder = Request.Builder().url(url)
+        for ((idx, info) in attempts.withIndex()) {
+            val bodyStr = requestBody(info.kind, convId, assistantId, model).toString()
+            val reqBuilder = Request.Builder().url(info.chatUrl)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
             val key = prefs.apiKey.value.trim()
@@ -544,18 +549,19 @@ class ParallaxAiReChatBackend(
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val err = resp.body?.string()?.take(1000) ?: "HTTP ${resp.code}"
-                        val ex = RuntimeException("ParallaxAGM endpoint HTTP ${resp.code} ($url): $err")
-                        if (idx < urls.lastIndex && (resp.code == 404 || resp.code == 502 || resp.code == 405)) {
+                        val ex = RuntimeException("ParallaxAGM endpoint HTTP ${resp.code} (${info.chatUrl}): $err")
+                        if (idx < attempts.lastIndex && (resp.code == 404 || resp.code == 502 || resp.code == 405)) {
                             lastErr = ex
                             return@use
                         }
                         throw ex
                     }
-                    return readCompletionStream(resp, convId, assistantId)
+                    _isConnected.value = true
+                    return readCompletionStream(resp, convId, assistantId, info.kind)
                 }
             } catch (e: RuntimeException) {
-                if (idx < urls.lastIndex && lastErr === e) continue
-                if (idx < urls.lastIndex && (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 502") == true || e.message?.contains("HTTP 405") == true)) {
+                if (idx < attempts.lastIndex && (lastErr === e || e.message?.contains("HTTP 404") == true ||
+                        e.message?.contains("HTTP 502") == true || e.message?.contains("HTTP 405") == true)) {
                     lastErr = e
                     continue
                 }
@@ -564,74 +570,115 @@ class ParallaxAiReChatBackend(
         }
         throw RuntimeException(
             (lastErr?.message ?: "Unable to reach model endpoint") +
-                "\nTried: " + urls.joinToString(", ")
+                "\nCheck Settings > ParallaxAGM: base URL, model and server reachability."
         )
     }
 
-    private suspend fun readCompletionStream(resp: okhttp3.Response, convId: String, assistantId: String): CompletionResult {
-            _isConnected.value = true
-            val source = resp.body?.source() ?: throw RuntimeException("Empty response body")
-            val content = StringBuilder()
-            val toolCalls = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>() // index -> (id,name,args)
-            while (!source.exhausted()) {
-                if (cancelled.get()) return CompletionResult(content.toString(), emptyList())
-                val line = source.readUtf8Line() ?: break
-                if (!line.startsWith("data:")) continue
-                val data = line.removePrefix("data:").trim()
-                if (data == "[DONE]") break
-                val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                val choices = obj.optJSONArray("choices") ?: continue
-                val delta = choices.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                val chunk = if (delta.has("content") && !delta.isNull("content")) delta.optString("content", "") else ""
-                val reasoning = when {
-                    delta.has("reasoning_content") && !delta.isNull("reasoning_content") -> delta.optString("reasoning_content", "")
-                    delta.has("reasoning") && !delta.isNull("reasoning") -> delta.optString("reasoning", "")
-                    else -> ""
+    private suspend fun readCompletionStream(
+        resp: okhttp3.Response,
+        convId: String,
+        assistantId: String,
+        kind: ParallaxAiReEndpoint.Kind
+    ): CompletionResult {
+        val source = resp.body?.source() ?: throw RuntimeException("Empty response body")
+        val content = StringBuilder()
+        val toolCalls = linkedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>()
+        while (!source.exhausted()) {
+            if (cancelled.get()) return CompletionResult(content.toString(), emptyList())
+            val line = source.readUtf8Line() ?: break
+            if (!line.startsWith("data:")) continue
+            val data = line.removePrefix("data:").trim()
+            if (data == "[DONE]") break
+            val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
+
+            when (kind) {
+                ParallaxAiReEndpoint.Kind.OLLAMA -> {
+                    val msg = obj.optJSONObject("message") ?: continue
+                    val chunk = msg.optString("content", "")
+                    val thinking = msg.optString("thinking", "")
+                    appendStreamText(convId, assistantId, content, chunk, thinking)
+                    val tcArr = msg.optJSONArray("tool_calls") ?: continue
+                    collectToolCalls(tcArr, toolCalls, ollama = true)
                 }
-                val textChunk = chunk
-                if (textChunk.isNotEmpty()) {
-                    content.append(textChunk)
-                    withContext(Dispatchers.Main) {
-                        updateAssistant(convId, assistantId) { it.copy(content = content.toString(), isStreaming = true) }
+                ParallaxAiReEndpoint.Kind.OPENAI -> {
+                    val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                    val chunk = delta.optString("content", "")
+                    val thinking = when {
+                        delta.has("reasoning_content") && !delta.isNull("reasoning_content") -> delta.optString("reasoning_content", "")
+                        delta.has("reasoning") && !delta.isNull("reasoning") -> delta.optString("reasoning", "")
+                        else -> ""
                     }
-                } else if (reasoning.isNotEmpty() && content.isEmpty()) {
-                    // fallback: if model emits only reasoning, show it so the user isn't left with an empty reply
-                    withContext(Dispatchers.Main) {
-                        updateAssistant(convId, assistantId) { msg ->
-                            if (msg.content.isBlank()) msg.copy(content = reasoning, isStreaming = true) else msg
-                        }
-                    }
-                }
-                val tcArr = delta.optJSONArray("tool_calls")
-                if (tcArr != null) {
-                    for (i in 0 until tcArr.length()) {
-                        val tc = tcArr.optJSONObject(i) ?: continue
-                        val idx = tc.optInt("index", i)
-                        val entry = toolCalls.getOrPut(idx) { Triple(StringBuilder(), StringBuilder(), StringBuilder()) }
-                        if (tc.has("id")) entry.first.append(tc.optString("id"))
-                        val fn = tc.optJSONObject("function")
-                        if (fn != null) {
-                            if (fn.has("name")) entry.second.append(fn.optString("name"))
-                            if (fn.has("arguments")) entry.third.append(fn.optString("arguments"))
-                        }
-                    }
+                    appendStreamText(convId, assistantId, content, chunk, thinking)
+                    val tcArr = delta.optJSONArray("tool_calls") ?: continue
+                    collectToolCalls(tcArr, toolCalls, ollama = false)
                 }
             }
-            val tcs = toolCalls.entries.sortedBy { it.key }.map { (_, v) ->
-                ToolCallReq(v.first.toString().ifBlank { "call_${UUID.randomUUID()}" }, v.second.toString(), v.third.toString().ifBlank { "{}" })
-            }.filter { it.name.isNotBlank() }
-            val finalContent = content.toString().ifBlank {
-                // if only reasoning arrived, use the last UI content
-                _messages.value.find { it.id == assistantId }?.content.orEmpty()
-            }
-            return CompletionResult(finalContent, tcs)
+        }
+        val tcs = toolCalls.entries.sortedBy { it.key }.map { (_, v) ->
+            ToolCallReq(v.first.toString().ifBlank { "call_${UUID.randomUUID()}" }, v.second.toString(), v.third.toString().ifBlank { "{}" })
+        }.filter { it.name.isNotBlank() }
+        val finalContent = content.toString().ifBlank {
+            _messages.value.find { it.id == assistantId }?.content.orEmpty()
+        }
+        return CompletionResult(finalContent, tcs)
     }
 
-    private fun buildMessagesJson(convId: String, currentAssistantId: String): JSONArray {
+    private suspend fun appendStreamText(
+        convId: String,
+        assistantId: String,
+        content: StringBuilder,
+        chunk: String,
+        thinking: String
+    ) {
+        if (chunk.isNotEmpty()) {
+            content.append(chunk)
+            withContext(Dispatchers.Main) {
+                updateAssistant(convId, assistantId) { it.copy(content = content.toString(), isStreaming = true) }
+            }
+        } else if (thinking.isNotEmpty() && content.isEmpty()) {
+            // show reasoning if the model only emits thinking
+            withContext(Dispatchers.Main) {
+                updateAssistant(convId, assistantId) { msg ->
+                    if (msg.content.isBlank()) msg.copy(content = thinking, isStreaming = true) else msg
+                }
+            }
+        }
+    }
+
+    private fun collectToolCalls(
+        tcArr: JSONArray,
+        sink: MutableMap<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>,
+        ollama: Boolean
+    ) {
+        for (i in 0 until tcArr.length()) {
+            val tc = tcArr.optJSONObject(i) ?: continue
+            val idx = tc.optInt("index", i)
+            val entry = sink.getOrPut(idx) { Triple(StringBuilder(), StringBuilder(), StringBuilder()) }
+            if (!ollama && tc.has("id")) entry.first.append(tc.optString("id"))
+            val fn = tc.optJSONObject("function") ?: continue
+            if (fn.has("name")) entry.second.append(fn.optString("name"))
+            if (fn.has("arguments")) {
+                val args = if (ollama) {
+                    val raw = fn.opt("arguments")
+                    when (raw) {
+                        is JSONObject -> raw.toString()
+                        is String -> raw
+                        else -> "{}"
+                    }
+                } else fn.optString("arguments")
+                entry.third.append(args)
+            }
+        }
+    }
+
+    private fun buildMessagesJson(
+        convId: String,
+        currentAssistantId: String,
+        kind: ParallaxAiReEndpoint.Kind
+    ): JSONArray {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", prefs.systemPrompt.value))
         val msgs = _messages.value.filter { it.conversationId == convId && it.id != currentAssistantId }
-        // keep last 40 messages max to fit context
         val trimmed = if (msgs.size > 40) msgs.takeLast(40) else msgs
         for (m in trimmed) {
             when (m.role) {
@@ -655,16 +702,41 @@ class ParallaxAiReChatBackend(
                 MessageRole.TOOL -> {
                     val content = m.content
                     val mId = Regex("^\\[tool_call_id:(.+?)\\]\\n", RegexOption.DOT_MATCHES_ALL).find(content)
-                    if (mId != null) {
-                        val tcId = mId.groupValues[1]
-                        val body = content.removePrefix(mId.value)
-                        arr.put(JSONObject().put("role", "tool").put("tool_call_id", tcId).put("content", body))
+                    val body = if (mId != null) content.removePrefix(mId.value) else content
+                    if (kind == ParallaxAiReEndpoint.Kind.OLLAMA) {
+                        arr.put(JSONObject().put("role", "tool").put("content", body))
+                    } else if (mId != null) {
+                        arr.put(JSONObject().put("role", "tool").put("tool_call_id", mId.groupValues[1]).put("content", body))
                     } else {
                         arr.put(JSONObject().put("role", "user").put("content", content))
                     }
                 }
                 else -> {}
             }
+        }
+        if (kind == ParallaxAiReEndpoint.Kind.OLLAMA) {
+            val ollamaArr = JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("role") == "assistant" && o.has("tool_calls")) {
+                    val converted = JSONObject().put("role", "assistant").put("content", o.optString("content"))
+                    val convertedTcs = JSONArray()
+                    val tcs = o.optJSONArray("tool_calls")
+                    if (tcs != null) for (j in 0 until tcs.length()) {
+                        val fn = tcs.optJSONObject(j)?.optJSONObject("function") ?: continue
+                        val args = runCatching { JSONObject(fn.optString("arguments").ifBlank { "{}" }) }
+                            .getOrElse { JSONObject() }
+                        convertedTcs.put(JSONObject().put("function", JSONObject()
+                            .put("name", fn.optString("name"))
+                            .put("arguments", args)))
+                    }
+                    converted.put("tool_calls", convertedTcs)
+                    ollamaArr.put(converted)
+                } else {
+                    ollamaArr.put(o)
+                }
+            }
+            return ollamaArr
         }
         return arr
     }

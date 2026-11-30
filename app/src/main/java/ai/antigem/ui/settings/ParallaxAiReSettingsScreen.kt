@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import ai.antigem.data.agent.parallaxaire.ParallaxAiReEndpoint
 import ai.antigem.data.agent.parallaxaire.ParallaxAiRePreferences
 import ai.antigem.ui.components.OpenCodeAccent
 import ai.antigem.ui.components.bouncyVerticalScroll
@@ -38,8 +39,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** ParallaxAGM connection settings: base URL, API key, and model for the OpenAI-compatible endpoint. */
@@ -71,8 +70,6 @@ fun ParallaxAiReSettingsScreen(
             .build()
     }
 
-    fun normalizedBase(raw: String): String = raw.trim().trimEnd('/').removeSuffix("/v1")
-
     Column(
         Modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -95,7 +92,7 @@ fun ParallaxAiReSettingsScreen(
                 value = baseInput,
                 onValueChange = { baseInput = it; saved = false },
                 label = { Text("Base URL") },
-                placeholder = { Text("http://192.168.29.194:8080/v1") },
+                placeholder = { Text("http://192.168.29.194:8080/") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next)
@@ -132,41 +129,14 @@ fun ParallaxAiReSettingsScreen(
                         fetchStatus = null
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val b = normalizedBase(baseInput)
-                                    val urls = listOf("$b/v1/models", "$b/models", "$b/api/v1/models")
-                                    var last: String? = null
-                                    for (url in urls) {
-                                        val req = Request.Builder().url(url).header("Accept", "application/json").apply {
-                                            val k = keyInput.trim()
-                                            if (k.isNotBlank()) header("Authorization", "Bearer $k")
-                                        }.get().build()
-                                        http.newCall(req).execute().use { resp ->
-                                            val body = resp.body?.string().orEmpty()
-                                            if (!resp.isSuccessful) {
-                                                last = "HTTP ${resp.code} at $url"
-                                                if (resp.code == 404 || resp.code == 405 || resp.code == 502) return@use
-                                                error(last!!)
-                                            }
-                                            val arr = JSONObject(body).optJSONArray("data") ?: error("No models in response")
-                                            val ids = buildList {
-                                                for (i in 0 until arr.length()) {
-                                                    val id = arr.optJSONObject(i)?.optString("id")?.trim().orEmpty()
-                                                    if (id.isNotBlank()) add(id)
-                                                }
-                                            }
-                                            if (ids.isNotEmpty()) return@runCatching ids
-                                            last = "No models found at $url"
-                                        }
-                                    }
-                                    error(last ?: "Could not fetch models")
-                                }
+                                ParallaxAiReEndpoint.discover(baseInput, keyInput, http)
                             }
                             fetching = false
-                            result.onSuccess { ids ->
+                            result.onSuccess { info ->
+                                val ids = info.models.map { it.id }
                                 fetchedModels = ids
-                                fetchStatus = "Fetched ${ids.size} model(s)"
-                                if (modelInput.isBlank() || ids.none { it == modelInput.trim() }) {
+                                fetchStatus = "Detected ${info.detail}; ${ids.size} model(s)"
+                                if (ids.isNotEmpty() && (modelInput.isBlank() || ids.none { it == modelInput.trim() })) {
                                     modelInput = ids.first()
                                     saved = false
                                 }
@@ -216,7 +186,8 @@ fun ParallaxAiReSettingsScreen(
                 style = MaterialTheme.typography.bodySmall
             )
             Text(
-                "Agar manually change save ke baad bhi purana use ho raha ho, app ko ek baar refresh/reopen karo. " +
+                "Default: http://192.168.29.194:8080/ with model qwen-defiant-q4. " +
+                    "Fetch models auto-detects Ollama-style /api/chat or OpenAI-compatible servers. " +
                     "Server same network par reachable hona chahiye.",
                 style = MaterialTheme.typography.bodySmall
             )

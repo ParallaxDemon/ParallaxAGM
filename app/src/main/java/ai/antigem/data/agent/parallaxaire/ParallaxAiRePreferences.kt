@@ -6,8 +6,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Connection settings for Parallax AI RE. Defaults point at the on-LAN llama-server running on the
- * other phone (OpenAI-compatible /v1 endpoint).
+ * Connection settings for ParallaxAGM RE. Defaults point at the working on-LAN model proxy
+ * (Ollama-style /api/chat, model qwen-defiant-q4).
  */
 class ParallaxAiRePreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -46,6 +46,18 @@ class ParallaxAiRePreferences(context: Context) {
     }
 
     init {
+        // Migrate the old default endpoint/model to the current working LAN proxy.
+        val oldBases = setOf("http://10.166.8.221:8080/v1", "http://10.166.8.221:8080")
+        val savedBase = prefs.getString(KEY_BASE, null)?.trim()?.trimEnd('/')
+        if (savedBase == null || oldBases.contains(savedBase)) {
+            prefs.edit().putString(KEY_BASE, DEFAULT_BASE).apply()
+            _baseUrl.value = DEFAULT_BASE
+        }
+        val savedModel = prefs.getString(KEY_MODEL, null)?.trim()
+        if (savedModel == null || savedModel == "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf") {
+            prefs.edit().putString(KEY_MODEL, DEFAULT_MODEL).apply()
+            _model.value = DEFAULT_MODEL
+        }
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
 
@@ -76,9 +88,9 @@ class ParallaxAiRePreferences(context: Context) {
         private const val KEY_MODEL = "model"
         private const val KEY_SYSTEM = "system_prompt"
 
-        const val DEFAULT_BASE = "http://10.166.8.221:8080/v1"
+        const val DEFAULT_BASE = "http://192.168.29.194:8080/"
         const val DEFAULT_KEY = ""
-        const val DEFAULT_MODEL = "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
+        const val DEFAULT_MODEL = "qwen-defiant-q4"
         const val DEFAULT_SYSTEM =
             "You are Parallax AI RE, a full-access reverse-engineering and phone automation agent running inside the ParallaxAGM Android app. " +
             "You have direct access to phone tools (shell, file read/write/edit, search, web fetch). " +
